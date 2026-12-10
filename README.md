@@ -1,36 +1,43 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Around the World in 200 Cities
 
-## Getting Started
+A holiday globe of the 200 cities ranked in Lonely Planet's *The Cities Book*. Scroll the list to fly around a nighttime Earth. Pick a city from the list or the globe, then zoom in to see more names. Each city has a short note and a line on what it's like in December.
 
-First, run the development server:
+Live site: https://dean-ai-ux.github.io/cities-globe/
+
+## Where the data comes from
+
+- **Ranks and city names** follow a [fan transcription](https://caroline-and-stephen.com/welcome-to-our-travel-blog/200-2/) of the book's list. The transcription doesn't say which edition it comes from, and some entries (Aleppo, Damascus, Kabul) suggest an earlier edition than 2017. Treat the ranks as that list, not as verified against a copy of the book.
+- **City notes and December notes** were written for this project. None of the book's text is reproduced.
+- **Coordinates** were entered by hand and checked against Natural Earth's populated places. Every city is within 20 km of its Natural Earth match, apart from four towns too small to be in that dataset (Bled, Hoi An, Carcassonne and Essaouira).
+- **Ambiguous names** were resolved as Antigua (Guatemala), Georgetown (Guyana), Granada (Nicaragua) and Saint-Denis (Réunion).
+- Cities with `"advisory": true` show a note to check government travel advisories.
+
+This project isn't affiliated with Lonely Planet.
+
+## Stack
+
+Next.js (static export), TypeScript, Tailwind CSS and shadcn/ui, with [react-globe.gl](https://github.com/vasturiano/react-globe.gl) for the globe. The Earth texture comes from the `three-globe` package's examples.
+
+- `components/ui/interactive-globe-explorer.tsx`: the globe, the scrolling list and the city card
+- `components/snowfall.tsx`: background snow (a still frame when reduced motion is on)
+- `data/cities.json`: the 200 cities, in rank order
+- `scripts/check-cities.mjs`: guards for the data, run before every build
+
+## Run it
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run dev -- --port 3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Check the data
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+npm run check:data
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+The check fails the build if the list isn't exactly ranks 1 to 200 in order, a field is missing or unknown, a region is misspelled, coordinates are out of range or 0,0, a note is too long for the card, a name repeats or any text contains an em dash.
 
-## Learn More
+## Deploy
 
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Pushing to `main` runs `.github/workflows/deploy.yml`, which builds with `NEXT_PUBLIC_BASE_PATH=/<repo-name>` and publishes `out/` to GitHub Pages.
