@@ -13,9 +13,8 @@ const fraunces = Fraunces({
 });
 
 export const metadata: Metadata = {
-  title: "Around the World in 200 Cities",
-  description:
-    "A holiday globe of the 200 cities ranked in Lonely Planet's The Cities Book. Pick a city, zoom in and see what it's like in December.",
+  title: "Merry Christmas Mom!",
+  description: "Here are some cities to consider living in.",
 };
 
 export const viewport: Viewport = {

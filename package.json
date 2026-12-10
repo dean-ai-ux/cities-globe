@@ -4,8 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "node scripts/check-cities.mjs && next build",
-    "check:data": "node scripts/check-cities.mjs",
+    "build": "node scripts/check-cities.mjs && node scripts/check-images.mjs && next build",
+    "check:data": "node scripts/check-cities.mjs && node scripts/check-images.mjs",
     "start": "next start",
     "lint": "eslint"
   },

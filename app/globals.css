@@ -189,6 +189,20 @@
   color: #ffffff;
 }
 
+/* City popup photo: a slow push-in after the card grows out of the globe. */
+@keyframes city-popup-photo {
+  from {
+    transform: scale(1.12);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+.city-popup-photo {
+  animation: city-popup-photo 7s cubic-bezier(0.2, 0.6, 0.2, 1) both;
+}
+
 /* Hover tooltip on globe markers (float-tooltip, used by globe.gl). */
 .float-tooltip-kap {
   padding: 6px 10px !important;

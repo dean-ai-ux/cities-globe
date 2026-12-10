@@ -3,12 +3,15 @@
 import * as React from "react";
 import dynamic from "next/dynamic";
 import type { GlobeMethods, GlobeProps } from "react-globe.gl";
-import { RotateCcw, Search, Snowflake, TriangleAlert, X } from "lucide-react";
+import type { PerspectiveCamera } from "three";
+import { RotateCcw, Search } from "lucide-react";
+import { CityPopup, type PopupOrigin } from "@/components/city-popup";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
+import { BASE_PATH } from "@/lib/base-path";
 import type { City } from "@/lib/cities";
-
-const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
+import { preloadCityImage } from "@/lib/city-images";
+import type { SantaSleigh } from "@/lib/santa-sleigh";
+import { cn } from "@/lib/utils";
 
 const Globe = dynamic(() => import("react-globe.gl"), {
   ssr: false,
@@ -35,6 +38,11 @@ const CAMERA_FOV = 50;
 /** Camera altitudes are in globe radii above the surface. */
 const HOME_ALTITUDE = 2.3;
 const CITY_ALTITUDE = 1.1;
+/** How close the camera dives on a click, before the city's popup opens. */
+const POPUP_ALTITUDE = 0.5;
+const DIVE_MS = 1100;
+/** The popup starts growing a little before the dive ends, so it reads as one motion. */
+const POPUP_DELAY_MS = 750;
 const MIN_ALTITUDE = 0.12;
 const MAX_ALTITUDE = 4;
 
@@ -173,34 +181,7 @@ function useIsWide() {
 const LIST_ANCHOR = { wide: 0.5, narrow: 0.2 } as const;
 const LIST_ITEM_HALF_HEIGHT = 28;
 
-type CardState = {
-  rank: number;
-  x: number;
-  y: number;
-  side: "right" | "left";
-  mobile: boolean;
-};
-
-const CARD_WIDTH = 320;
-
-function cardPositionFor(el: HTMLElement | null | undefined): Omit<CardState, "rank"> {
-  const mobile = window.innerWidth < 768;
-  if (!el || mobile) return { x: 0, y: 0, side: "right", mobile };
-
-  const rect = el.getBoundingClientRect();
-  let side: CardState["side"] = "right";
-  let x = rect.right + 16;
-  if (x + CARD_WIDTH > window.innerWidth - 20) {
-    side = "left";
-    x = rect.left - CARD_WIDTH - 16;
-  }
-  const halfCard = 170;
-  const y = Math.min(
-    Math.max(rect.top + rect.height / 2, halfCard),
-    window.innerHeight - halfCard,
-  );
-  return { x: Math.max(20, x), y, side, mobile };
-}
+type PopupState = { rank: number; origin: PopupOrigin | null };
 
 export type InteractiveGlobeExplorerProps = {
   cities: City[];
@@ -221,10 +202,13 @@ export function InteractiveGlobeExplorer({
   const scrollContainerRef = React.useRef<HTMLDivElement>(null);
   const cityRefs = React.useRef<Record<number, HTMLButtonElement | null>>({});
   const isScrollingProgrammatically = React.useRef(false);
-  const scrollTimer = React.useRef<number | undefined>(undefined);
   const scrollFrame = React.useRef<number | null>(null);
   const activeRankRef = React.useRef(initialRank);
   const selectFromGlobeRef = React.useRef<(city: City) => void>(() => {});
+  const openTimer = React.useRef<number | undefined>(undefined);
+  /** Camera altitude before the last click-in, so closing can return to it. */
+  const altitudeBeforeDive = React.useRef(CITY_ALTITUDE);
+  const santaRef = React.useRef<SantaSleigh | null>(null);
   const globeSize = useElementSize(containerRef);
   const listHeight = useElementHeight(scrollContainerRef);
   const isWide = useIsWide();
@@ -232,7 +216,7 @@ export function InteractiveGlobeExplorer({
 
   const [query, setQuery] = React.useState("");
   const [activeRank, setActiveRank] = React.useState(initialRank);
-  const [card, setCard] = React.useState<CardState | null>(null);
+  const [popup, setPopup] = React.useState<PopupState | null>(null);
   const [altitude, setAltitude] = React.useState(() => quantizeAltitude(HOME_ALTITUDE));
 
   const byRank = React.useMemo(
@@ -241,7 +225,7 @@ export function InteractiveGlobeExplorer({
   );
   const visibleCities = React.useMemo(() => filterCities(cities, query), [cities, query]);
   const activeCity = byRank.get(activeRank);
-  const cardCity = card ? byRank.get(card.rank) : undefined;
+  const popupCity = popup ? byRank.get(popup.rank) : undefined;
   const tier =
     ZOOM_TIERS.find((t) => altitude >= t.minAltitude) ?? ZOOM_TIERS[ZOOM_TIERS.length - 1];
   // The camera's field of view is vertical, so scale against the canvas height.
@@ -289,48 +273,99 @@ export function InteractiveGlobeExplorer({
     controls.autoRotateSpeed = 0.35;
     // Any drag or zoom hands the globe to the viewer.
     controls.addEventListener("start", stopRotation);
+
+    // Santa flies laps around the globe. Loaded separately so three.js setup
+    // never delays the first paint; skipped for reduced motion.
+    if (!reduceMotion && !santaRef.current) {
+      void import("@/lib/santa-sleigh").then(({ addSantaSleigh }) => {
+        if (santaRef.current || !globeRef.current) return;
+        santaRef.current = addSantaSleigh(
+          globeRef.current.scene(),
+          globeRef.current.camera() as PerspectiveCamera,
+          GLOBE_RADIUS,
+        );
+      });
+    }
   }, [byRank, cities, initialRank, reduceMotion, stopRotation]);
+
+  React.useEffect(
+    () => () => {
+      santaRef.current?.dispose();
+      santaRef.current = null;
+    },
+    [],
+  );
 
   const handleZoom = React.useCallback((pov: { altitude: number }) => {
     const next = quantizeAltitude(pov.altitude);
     setAltitude((prev) => (prev === next ? prev : next));
   }, []);
 
-  const selectFromList = React.useCallback(
-    (city: City, event: React.MouseEvent<HTMLElement>) => {
-      activate(city.rank);
-      setCard({ rank: city.rank, ...cardPositionFor(event.currentTarget) });
-      stopRotation();
-      focusGlobe(city, 1000, CITY_ALTITUDE);
-    },
-    [activate, focusGlobe, stopRotation],
-  );
+  /** The city ends up in the middle of the globe canvas after a fly-to. */
+  const globeCenter = React.useCallback((): PopupOrigin | null => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    return rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : null;
+  }, []);
 
-  const selectFromGlobe = React.useCallback(
-    (city: City) => {
+  /**
+   * The click-in: dive the camera down to the city, then grow the popup out
+   * of it. Used for clicks in the list and on the globe.
+   */
+  const openCity = React.useCallback(
+    (city: City, scrollList: boolean) => {
       activate(city.rank);
       stopRotation();
-      focusGlobe(city, 800, CITY_ALTITUDE);
+      preloadCityImage(city.rank);
+      setPopup(null);
+      const current = globeRef.current?.pointOfView().altitude;
+      if (current !== undefined) altitudeBeforeDive.current = current;
+      focusGlobe(city, DIVE_MS, POPUP_ALTITUDE);
 
       // Scroll only the list. scrollIntoView would also scroll the page and
       // every overflow-hidden ancestor, which knocks the layout out of place.
       const container = scrollContainerRef.current;
       const item = cityRefs.current[city.rank];
-      if (container && item) {
+      if (scrollList && container && item) {
         isScrollingProgrammatically.current = true;
         container.scrollTo({
           top: item.offsetTop + item.offsetHeight / 2 - container.clientHeight * listAnchor,
           behavior: reduceMotion ? "auto" : "smooth",
         });
       }
-      window.clearTimeout(scrollTimer.current);
-      scrollTimer.current = window.setTimeout(() => {
-        isScrollingProgrammatically.current = false;
-        setCard({ rank: city.rank, ...cardPositionFor(cityRefs.current[city.rank]) });
-      }, reduceMotion ? 50 : 700);
+
+      window.clearTimeout(openTimer.current);
+      openTimer.current = window.setTimeout(
+        () => {
+          isScrollingProgrammatically.current = false;
+          setPopup({ rank: city.rank, origin: globeCenter() });
+        },
+        reduceMotion ? 0 : POPUP_DELAY_MS,
+      );
     },
-    [activate, focusGlobe, listAnchor, reduceMotion, stopRotation],
+    [activate, focusGlobe, globeCenter, listAnchor, reduceMotion, stopRotation],
   );
+
+  const selectFromGlobe = React.useCallback((city: City) => openCity(city, true), [openCity]);
+
+  /**
+   * After the popup shrinks back into the globe: rise back to where the viewer
+   * was (no higher than the top-25 view, so the city stays in context) and
+   * return focus to the list.
+   */
+  const handlePopupClosed = React.useCallback(() => {
+    const city = popup ? byRank.get(popup.rank) : undefined;
+    setPopup(null);
+    if (!city) return;
+    globeRef.current?.pointOfView(
+      {
+        lat: city.lat,
+        lng: city.lng,
+        altitude: Math.min(altitudeBeforeDive.current, CITY_ALTITUDE),
+      },
+      reduceMotion ? 0 : 900,
+    );
+    cityRefs.current[city.rank]?.focus({ preventScroll: true });
+  }, [byRank, popup, reduceMotion]);
 
   React.useEffect(() => {
     selectFromGlobeRef.current = selectFromGlobe;
@@ -362,7 +397,6 @@ export function InteractiveGlobeExplorer({
 
       if (closest && closest.rank !== activeRankRef.current) {
         activate(closest.rank);
-        setCard(null);
         stopRotation();
         focusGlobe(closest, 500);
       }
@@ -373,7 +407,6 @@ export function InteractiveGlobeExplorer({
     (event: React.ChangeEvent<HTMLInputElement>) => {
       const next = event.target.value;
       setQuery(next);
-      setCard(null);
       const first = filterCities(cities, next)[0];
       if (first) {
         activate(first.rank);
@@ -385,24 +418,15 @@ export function InteractiveGlobeExplorer({
   );
 
   const resetView = React.useCallback(() => {
-    setCard(null);
     const globe = globeRef.current;
     if (!globe) return;
     const { lat, lng } = globe.pointOfView();
     globe.pointOfView({ lat, lng, altitude: HOME_ALTITUDE }, reduceMotion ? 0 : 900);
   }, [reduceMotion]);
 
-  React.useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setCard(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-
   React.useEffect(
     () => () => {
-      window.clearTimeout(scrollTimer.current);
+      window.clearTimeout(openTimer.current);
       if (scrollFrame.current !== null) window.cancelAnimationFrame(scrollFrame.current);
     },
     [],
@@ -603,7 +627,7 @@ export function InteractiveGlobeExplorer({
           )}
           {visibleCities.map((city) => {
             const isActive = activeRank === city.rank;
-            const isOpen = card?.rank === city.rank;
+            const isOpen = popup?.rank === city.rank;
 
             return (
               <button
@@ -613,7 +637,7 @@ export function InteractiveGlobeExplorer({
                 }}
                 type="button"
                 aria-pressed={isActive}
-                onClick={(event) => selectFromList(city, event)}
+                onClick={() => openCity(city, false)}
                 className={cn(
                   "relative flex items-baseline gap-3 py-1.5 text-left font-heading text-2xl font-medium tracking-tight transition-all duration-500 ease-out md:py-2 md:text-3xl lg:text-4xl",
                   isActive
@@ -650,7 +674,9 @@ export function InteractiveGlobeExplorer({
 
       <div
         ref={containerRef}
-        className="relative order-1 flex h-[46%] w-full shrink-0 items-center justify-center overflow-hidden md:order-2 md:h-auto md:w-auto md:flex-1"
+        // `isolate` keeps the globe's label z-indexes (set per label by
+        // three.js) inside this box, so they can't rise above the popup.
+        className="relative isolate order-1 flex h-[46%] w-full shrink-0 items-center justify-center overflow-hidden md:order-2 md:h-auto md:w-auto md:flex-1"
       >
         <div className="relative">
           <div className="absolute inset-0 -z-10 blur-3xl">
@@ -713,90 +739,14 @@ export function InteractiveGlobeExplorer({
         </p>
       </div>
 
-      {card && cardCity && (
-        <CityCard
-          city={cardCity}
-          card={card}
-          onClose={() => setCard(null)}
+      {popup && popupCity && (
+        <CityPopup
+          key={popup.rank}
+          city={popupCity}
+          origin={popup.origin}
+          reduceMotion={reduceMotion}
+          onClosed={handlePopupClosed}
         />
-      )}
-    </div>
-  );
-}
-
-function CityCard({
-  city,
-  card,
-  onClose,
-}: {
-  city: City;
-  card: CardState;
-  onClose: () => void;
-}) {
-  return (
-    <div
-      role="dialog"
-      aria-labelledby="city-card-title"
-      className={cn(
-        "fixed z-50 w-80 max-w-[calc(100vw-2.5rem)] rounded-2xl border border-amber-100/20 bg-[#0c1a2a]/95 text-white shadow-2xl shadow-black/50 backdrop-blur-md",
-        card.mobile && "bottom-5 left-1/2",
-      )}
-      style={
-        card.mobile
-          ? { transform: "translateX(-50%)" }
-          : { left: `${card.x}px`, top: `${card.y}px`, transform: "translateY(-50%)" }
-      }
-    >
-      {!card.mobile && (
-        <div
-          aria-hidden
-          className={cn(
-            "absolute top-1/2 h-4 w-4 -translate-y-1/2 rotate-45 bg-[#0c1a2a]",
-            card.side === "right"
-              ? "-left-2 border-b border-l border-amber-100/20"
-              : "-right-2 border-t border-r border-amber-100/20",
-          )}
-        />
-      )}
-      <div className="flex items-start justify-between gap-3 px-4 pt-4">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 text-xs">
-            <span className="rounded-full bg-red-500/90 px-2 py-0.5 font-semibold tabular-nums text-white">
-              #{city.rank}
-            </span>
-            <span className="truncate text-white/50">{city.region}</span>
-          </div>
-          <h2 id="city-card-title" className="mt-2 font-heading text-2xl leading-tight text-amber-50">
-            {city.name}
-          </h2>
-          <p className="text-sm text-white/60">{city.country}</p>
-        </div>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label={`Close ${city.name} details`}
-          onClick={onClose}
-          className="-mr-1 shrink-0 text-white/60 hover:bg-white/10 hover:text-white"
-        >
-          <X aria-hidden />
-        </Button>
-      </div>
-
-      <p className="px-4 pt-3 text-sm leading-relaxed text-white/85">{city.blurb}</p>
-
-      <div className="mx-4 mt-3 mb-4 rounded-xl border border-white/5 bg-white/5 p-3">
-        <p className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-amber-200 uppercase">
-          <Snowflake aria-hidden className="size-3.5" />
-          In December
-        </p>
-        <p className="mt-1 text-sm leading-relaxed text-white/80">{city.december}</p>
-      </div>
-
-      {city.advisory && (
-        <p className="flex items-start gap-2 border-t border-white/10 px-4 py-3 text-xs leading-relaxed text-amber-100/85">
-          <TriangleAlert aria-hidden className="mt-px size-4 shrink-0 text-amber-300" />
-          Check current government travel advisories before planning a trip.
-        </p>
       )}
     </div>
   );
