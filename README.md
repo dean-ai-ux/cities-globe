@@ -2,7 +2,7 @@
 
 A holiday globe of the 200 cities ranked in Lonely Planet's *The Cities Book*. Scroll the list to fly around a nighttime Earth. Pick a city from the list or the globe, then zoom in to see more names. Each city has a short note and a line on what it's like in December.
 
-Live site: https://dean-ai-ux.github.io/cities-globe/
+Live site: https://deandowling.com/cities-globe/ (the account's GitHub Pages sites are served on that domain)
 
 ## Where the data comes from
 
